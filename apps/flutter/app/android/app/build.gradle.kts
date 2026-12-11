@@ -156,10 +156,17 @@ android {
     signingConfigs {
         create("release") {
             // Debug builds do not require release credentials during project configuration.
-            storeFile = localProperties.getProperty("RELEASE_STORE_FILE")?.let { file(it) }
-            storePassword = localProperties.getProperty("RELEASE_STORE_PASSWORD")
-            keyAlias = localProperties.getProperty("RELEASE_KEY_ALIAS")
-            keyPassword = localProperties.getProperty("RELEASE_KEY_PASSWORD")
+            // Prefer local.properties, but fall back to Gradle properties (CI passes
+            // ORG_GRADLE_PROJECT_*) so release signing does not silently fall back to a
+            // debug key when Flutter regenerates local.properties during the build.
+            fun releaseProperty(name: String): String? =
+                localProperties.getProperty(name)
+                    ?: providers.gradleProperty(name).orNull
+                    ?: System.getenv(name)
+            storeFile = releaseProperty("RELEASE_STORE_FILE")?.let { file(it) }
+            storePassword = releaseProperty("RELEASE_STORE_PASSWORD")
+            keyAlias = releaseProperty("RELEASE_KEY_ALIAS")
+            keyPassword = releaseProperty("RELEASE_KEY_PASSWORD")
         }
     }
 

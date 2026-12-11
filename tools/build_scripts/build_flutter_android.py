@@ -30,30 +30,35 @@ from common import (
 )
 
 
-# Configures Gradle signing and returns the certificate of the selected release key.
-def ensure_android_signing() -> str:
+# Reads the release signing values from android-signing.properties.
+def android_signing_values() -> dict[str, str]:
     signing_properties = RELEASE_DIR / "secrets" / "android-signing.properties"
     if not signing_properties.exists():
         raise RuntimeError(f"Android signing properties not found: {signing_properties}")
-
     signing = read_properties(signing_properties)
-    local = read_properties(ANDROID_LOCAL_PROPERTIES)
-    local["RELEASE_STORE_FILE"] = str(android_release_store_file(signing, signing_properties))
-    for key in (
-        "RELEASE_STORE_PASSWORD",
-        "RELEASE_KEY_ALIAS",
-        "RELEASE_KEY_PASSWORD",
-    ):
+    for key in ("RELEASE_STORE_PASSWORD", "RELEASE_KEY_ALIAS", "RELEASE_KEY_PASSWORD"):
         if key not in signing:
             raise RuntimeError(f"Android signing property missing from {signing_properties}: {key}")
-        local[key] = signing[key]
+    return {
+        "RELEASE_STORE_FILE": str(android_release_store_file(signing, signing_properties)),
+        "RELEASE_STORE_PASSWORD": signing["RELEASE_STORE_PASSWORD"],
+        "RELEASE_KEY_ALIAS": signing["RELEASE_KEY_ALIAS"],
+        "RELEASE_KEY_PASSWORD": signing["RELEASE_KEY_PASSWORD"],
+    }
+
+
+# Configures Gradle signing and returns the certificate of the selected release key.
+def ensure_android_signing() -> str:
+    values = android_signing_values()
+    local = read_properties(ANDROID_LOCAL_PROPERTIES)
+    local.update(values)
     write_properties(ANDROID_LOCAL_PROPERTIES, local)
     certificate = subprocess.run(
         [
-            require_command("keytool"), "-exportcert", "-keystore", local["RELEASE_STORE_FILE"],
-            "-alias", signing["RELEASE_KEY_ALIAS"], "-storepass:env", "OPERIT_KEYTOOL_STORE_PASSWORD",
+            require_command("keytool"), "-exportcert", "-keystore", values["RELEASE_STORE_FILE"],
+            "-alias", values["RELEASE_KEY_ALIAS"], "-storepass:env", "OPERIT_KEYTOOL_STORE_PASSWORD",
         ],
-        env={**os.environ, "OPERIT_KEYTOOL_STORE_PASSWORD": signing["RELEASE_STORE_PASSWORD"]},
+        env={**os.environ, "OPERIT_KEYTOOL_STORE_PASSWORD": values["RELEASE_STORE_PASSWORD"]},
         check=True,
         stdout=subprocess.PIPE,
     ).stdout
@@ -154,7 +159,10 @@ def verify_android_release_signatures(apk_path: Path, expected_signer: str) -> N
                 r"^Signer #\d+ certificate SHA-256 digest: ([a-f0-9]{64})$", result.stdout, re.M,
             )
             if certificates != [expected_signer]:
-                raise RuntimeError(f"Android APK signing certificate does not match the configured release key: {apk.name}")
+                raise RuntimeError(
+                    "Android APK signing certificate does not match the configured release key: "
+                    f"{apk.name} (actual={certificates or 'none'}, expected={expected_signer})"
+                )
 
 
 # Publishes the APK with the shared full release version in its filename.
@@ -201,6 +209,16 @@ def main() -> int:
         # Gradle project properties also arrive through ORG_GRADLE_PROJECT_*
         # environment variables, so the flutter CLI needs no extra flag.
         build_env = {"ORG_GRADLE_PROJECT_operitImpellerBackend": args.impeller_backend}
+    if expected_signer is not None:
+        # Re-assert signing in local.properties after `flutter pub get`, and also hand the
+        # values to Gradle directly so release signing cannot silently fall back to a debug
+        # key if Flutter regenerates the Gradle project files mid-build.
+        signing_values = android_signing_values()
+        local = read_properties(ANDROID_LOCAL_PROPERTIES)
+        local.update(signing_values)
+        write_properties(ANDROID_LOCAL_PROPERTIES, local)
+        build_env = dict(build_env or {})
+        build_env.update({f"ORG_GRADLE_PROJECT_{key}": value for key, value in signing_values.items()})
     run(command, cwd=FLUTTER_APP_DIR, env=build_env)
 
     apk_dir = FLUTTER_APP_DIR / "build" / "app" / "outputs" / "flutter-apk"
