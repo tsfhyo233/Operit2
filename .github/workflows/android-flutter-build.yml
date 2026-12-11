@@ -110,7 +110,31 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
+
+      - name: Set up Android SDK command-line tools
+        uses: android-actions/setup-android@v3
+        with:
+          cmdline-tools-version: '13114758'
+          packages: 'platform-tools'
+          log-accepted-android-sdk-licenses: false
+
+      - name: Install and verify Android native toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $sdk = $env:ANDROID_HOME
+          if ([string]::IsNullOrWhiteSpace($sdk)) { throw "ANDROID_HOME is not configured" }
+          sdkmanager "--sdk_root=$sdk" "cmake;3.22.1" "ndk;28.2.13676358" "ndk;27.0.12077973" "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0"
+          if ($LASTEXITCODE -ne 0) { throw "Android SDK package installation failed" }
+          foreach ($tool in @("cmake/3.22.1/bin/cmake.exe", "cmake/3.22.1/bin/ninja.exe", "ndk/28.2.13676358/toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe")) {
+            $path = Join-Path $sdk $tool
+            if (-not (Test-Path -LiteralPath $path)) { throw "Required Android tool is missing: $path" }
+            & $path --version
+            if ($LASTEXITCODE -ne 0) { throw "Android tool failed to start: $path" }
+          }
+          "ANDROID_HOME=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ANDROID_SDK_ROOT=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Install FVM
         shell: pwsh
@@ -121,7 +145,11 @@ jobs:
       - name: Install project Flutter SDK
         working-directory: apps/flutter/app
         shell: pwsh
-        run: fvm install --skip-pub-get
+        run: |
+          fvm install --skip-pub-get
+          if ($LASTEXITCODE -ne 0) { throw "Flutter SDK installation failed" }
+          fvm flutter config --android-sdk "$env:ANDROID_HOME" --jdk-dir "$env:JAVA_HOME"
+          if ($LASTEXITCODE -ne 0) { throw "Flutter Android toolchain configuration failed" }
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@master
