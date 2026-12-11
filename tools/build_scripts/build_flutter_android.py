@@ -73,6 +73,35 @@ def configure_android_flutter_sdk(flutter: str) -> None:
     write_properties(ANDROID_LOCAL_PROPERTIES, local)
 
 
+# Gradle properties file backup, used to strip transient signing values after the build.
+_gradle_signing_backup: bytes | None = None
+
+
+# Writes release signing values into android/gradle.properties so release signing does not
+# depend on local.properties surviving Flutter's Gradle project regeneration in fresh CI
+# checkouts. The prior file contents are kept so the values are removed after the build.
+def apply_gradle_signing_properties(values: dict[str, str]) -> None:
+    global _gradle_signing_backup
+    gradle_properties = FLUTTER_APP_DIR / "android" / "gradle.properties"
+    original_bytes = gradle_properties.read_bytes() if gradle_properties.exists() else b""
+    _gradle_signing_backup = original_bytes
+    original = original_bytes.decode("utf-8").replace("\r\n", "\n")
+    managed = set(values)
+    lines = [line for line in original.splitlines() if line.split("=", 1)[0].strip() not in managed]
+    lines.extend(f"{key}={value}" for key, value in values.items())
+    gradle_properties.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8", newline="\n")
+
+
+# Restores android/gradle.properties to its pre-build contents (removes signing secrets).
+def restore_gradle_signing_properties() -> None:
+    global _gradle_signing_backup
+    if _gradle_signing_backup is None:
+        return
+    gradle_properties = FLUTTER_APP_DIR / "android" / "gradle.properties"
+    gradle_properties.write_bytes(_gradle_signing_backup)
+    _gradle_signing_backup = None
+
+
 # Reads the Android release keystore path from signing properties.
 def android_release_store_file(signing: dict[str, str], signing_properties: Path) -> Path:
     key = "RELEASE_STORE_FILE"
@@ -210,16 +239,21 @@ def main() -> int:
         # environment variables, so the flutter CLI needs no extra flag.
         build_env = {"ORG_GRADLE_PROJECT_operitImpellerBackend": args.impeller_backend}
     if expected_signer is not None:
-        # Re-assert signing in local.properties after `flutter pub get`, and also hand the
-        # values to Gradle directly so release signing cannot silently fall back to a debug
-        # key if Flutter regenerates the Gradle project files mid-build.
+        # Re-assert signing in local.properties after `flutter pub get`, write it into
+        # android/gradle.properties (which Flutter never rewrites), and hand it to Gradle via
+        # ORG_GRADLE_PROJECT_* so release signing cannot silently fall back to an unsigned or
+        # debug APK when a fresh CI checkout regenerates the Gradle project files.
         signing_values = android_signing_values()
         local = read_properties(ANDROID_LOCAL_PROPERTIES)
         local.update(signing_values)
         write_properties(ANDROID_LOCAL_PROPERTIES, local)
+        apply_gradle_signing_properties(signing_values)
         build_env = dict(build_env or {})
         build_env.update({f"ORG_GRADLE_PROJECT_{key}": value for key, value in signing_values.items()})
-    run(command, cwd=FLUTTER_APP_DIR, env=build_env)
+    try:
+        run(command, cwd=FLUTTER_APP_DIR, env=build_env)
+    finally:
+        restore_gradle_signing_properties()
 
     apk_dir = FLUTTER_APP_DIR / "build" / "app" / "outputs" / "flutter-apk"
     apk_path = apk_dir / "app-arm64-v8a-release.apk"
