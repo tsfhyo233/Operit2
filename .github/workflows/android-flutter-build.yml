@@ -94,6 +94,18 @@ jobs:
         with:
           node-version: 24
 
+      - name: Install Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 4.0.10
+          actions-cache-folder: emsdk-cache
+
+      - name: Install plugin build tools
+        shell: pwsh
+        run: |
+          npm install --prefix .ci-tools/typescript --no-audit --no-fund typescript@5.9.3
+          corepack enable
+
       - name: Install Java
         uses: actions/setup-java@v4
         with:
@@ -116,6 +128,14 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
           targets: aarch64-linux-android
+
+      - name: Install LLVM
+        shell: pwsh
+        run: |
+          choco install llvm --no-progress --limit-output --yes
+          if (Test-Path "C:\Program Files\LLVM\bin") {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          }
 
       - name: Prepare Android bindgen libclang
         shell: pwsh

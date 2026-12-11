@@ -49,6 +49,18 @@ jobs:
         with:
           node-version: 24
 
+      - name: Install Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 4.0.10
+          actions-cache-folder: emsdk-cache
+
+      - name: Install plugin build tools
+        shell: pwsh
+        run: |
+          npm install --prefix .ci-tools/typescript --no-audit --no-fund typescript@5.9.3
+          corepack enable
+
       - name: Install FVM
         shell: pwsh
         run: |
@@ -68,7 +80,15 @@ jobs:
 
       - name: Install LLVM
         shell: pwsh
-        run: choco install llvm --no-progress --limit-output --yes
+        run: |
+          choco install llvm --no-progress --limit-output --yes
+          if (Test-Path "C:\Program Files\LLVM\bin") {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          }
+
+      - name: Prepare Windows TLS toolchain
+        shell: pwsh
+        run: python tools/build_scripts/prepare_tls_toolchain.py
 
       - name: Install .NET SDK for MSI packaging
         if: inputs.products != 'cli'
